@@ -1,0 +1,160 @@
+services:
+  # MySQL where your scraped data will be stored (connect with MySQL Workbench)
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: amazon_books
+      MYSQL_USER: airflow
+      MYSQL_PASSWORD: airflow
+    ports:
+      - "3307:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Airflow metadata database (internal)
+  airflow-postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  airflow-webserver:
+    build: .
+    depends_on:
+      mysql:
+        condition: service_healthy
+      airflow-postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
+
+      # Shared secret key for API server/session + log retrieval signing (must match across services)
+      AIRFLOW__API__SECRET_KEY: airflow_dev_api_secret_key_change_me
+
+      # Shared JWT signing secret for internal/public API auth (must match across services)
+      AIRFLOW__API_AUTH__JWT_SECRET: airflow_dev_jwt_secret_change_me_change_me_change_me_change_me_change_me
+
+      # Airflow 3 auth (FastAPI): configure users here (no `airflow users create`)
+      AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+      # Format is `username:ROLE` (ROLE: VIEWER|USER|OP|ADMIN). Passwords come from the JSON file below.
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: admin:ADMIN,airflow:OP
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/simple_auth_manager_passwords.json
+
+      # Used by the DAG to write to the MySQL container
+      BOOKS_MYSQL_URI: mysql+pymysql://airflow:airflow@mysql:3306/amazon_books
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./Dags:/opt/airflow/dags
+      - ./simple_auth_manager_passwords.json:/opt/airflow/simple_auth_manager_passwords.json
+      - airflow_logs:/opt/airflow/logs
+    command: ["api-server", "--host", "0.0.0.0", "--port", "8080"]
+
+  airflow-scheduler:
+    build: .
+    depends_on:
+      mysql:
+        condition: service_healthy
+      airflow-postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+
+      # Scheduler must call the api-server via Docker DNS (not localhost)
+      AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-webserver:8080/execution/
+
+      # Shared secret key for log retrieval signing
+      AIRFLOW__API__SECRET_KEY: airflow_dev_api_secret_key_change_me
+
+      AIRFLOW__API_AUTH__JWT_SECRET: airflow_dev_jwt_secret_change_me_change_me_change_me_change_me_change_me
+
+      AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: admin:ADMIN,airflow:OP
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/simple_auth_manager_passwords.json
+
+      BOOKS_MYSQL_URI: mysql+pymysql://airflow:airflow@mysql:3306/amazon_books
+    volumes:
+      - ./Dags:/opt/airflow/dags
+      - ./simple_auth_manager_passwords.json:/opt/airflow/simple_auth_manager_passwords.json
+      - airflow_logs:/opt/airflow/logs
+    command: scheduler
+
+  # Airflow 3: parses DAG files and writes them into the metadata DB
+  airflow-dag-processor:
+    build: .
+    depends_on:
+      mysql:
+        condition: service_healthy
+      airflow-postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+
+      AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-webserver:8080/execution/
+      AIRFLOW__API__SECRET_KEY: airflow_dev_api_secret_key_change_me
+
+      AIRFLOW__API_AUTH__JWT_SECRET: airflow_dev_jwt_secret_change_me_change_me_change_me_change_me_change_me
+
+      AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: admin:ADMIN,airflow:OP
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/simple_auth_manager_passwords.json
+
+      BOOKS_MYSQL_URI: mysql+pymysql://airflow:airflow@mysql:3306/amazon_books
+    volumes:
+      - ./Dags:/opt/airflow/dags
+      - ./simple_auth_manager_passwords.json:/opt/airflow/simple_auth_manager_passwords.json
+      - airflow_logs:/opt/airflow/logs
+    command: dag-processor
+
+  airflow-init:
+    build: .
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+
+      AIRFLOW__API__SECRET_KEY: airflow_dev_api_secret_key_change_me
+      AIRFLOW__API_AUTH__JWT_SECRET: airflow_dev_jwt_secret_change_me_change_me_change_me_change_me_change_me
+    volumes:
+      - ./Dags:/opt/airflow/dags
+      - airflow_logs:/opt/airflow/logs
+    entrypoint: /bin/bash
+    command: -c "airflow db migrate"
+
+volumes:
+  mysql_data:
+  airflow_pgdata:
+  airflow_logs:
