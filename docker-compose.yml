@@ -4,46 +4,63 @@ services:
     image: mysql:8.0
     environment:
       MYSQL_ROOT_PASSWORD: root
-      MYSQL_DATABASE: amazon_books
+      # Airflow metadata DB (created by entrypoint)
+      MYSQL_DATABASE: airflow
       MYSQL_USER: airflow
       MYSQL_PASSWORD: airflow
     ports:
       - "3307:3306"
     volumes:
       - mysql_data:/var/lib/mysql
+      - ./mysql-init:/docker-entrypoint-initdb.d
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
       interval: 10s
       timeout: 5s
       retries: 10
 
-  # Airflow metadata database (internal)
-  airflow-postgres:
-    image: postgres:16
+  # Ensures required DBs and grants exist even if the MySQL volume already existed.
+  # This prevents Airflow from failing with "Access denied" on first run after switching DB backends.
+  mysql-bootstrap:
+    image: mysql:8.0
+    depends_on:
+      mysql:
+        condition: service_healthy
+    restart: "no"
     environment:
-      POSTGRES_USER: airflow
-      POSTGRES_PASSWORD: airflow
-      POSTGRES_DB: airflow
-    volumes:
-      - airflow_pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U airflow"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_USER: airflow
+      MYSQL_PASSWORD: airflow
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -euo pipefail
+        mysql -h mysql -uroot -p"$${MYSQL_ROOT_PASSWORD}" <<SQL
+        CREATE DATABASE IF NOT EXISTS airflow
+          DEFAULT CHARACTER SET utf8mb4
+          DEFAULT COLLATE utf8mb4_0900_ai_ci;
+        CREATE DATABASE IF NOT EXISTS amazon_books
+          DEFAULT CHARACTER SET utf8mb4
+          DEFAULT COLLATE utf8mb4_0900_ai_ci;
+
+        CREATE USER IF NOT EXISTS '$${MYSQL_USER}'@'%'
+          IDENTIFIED BY '$${MYSQL_PASSWORD}';
+        GRANT ALL PRIVILEGES ON airflow.* TO '$${MYSQL_USER}'@'%';
+        GRANT ALL PRIVILEGES ON amazon_books.* TO '$${MYSQL_USER}'@'%';
+        FLUSH PRIVILEGES;
+        SQL
 
   airflow-webserver:
     build: .
     depends_on:
       mysql:
         condition: service_healthy
-      airflow-postgres:
-        condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
     environment:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: mysql+pymysql://airflow:airflow@mysql:3306/airflow
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
       AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
@@ -75,13 +92,11 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
-      airflow-postgres:
-        condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
     environment:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: mysql+pymysql://airflow:airflow@mysql:3306/airflow
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
 
@@ -110,13 +125,11 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
-      airflow-postgres:
-        condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
     environment:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: mysql+pymysql://airflow:airflow@mysql:3306/airflow
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
 
@@ -139,11 +152,13 @@ services:
   airflow-init:
     build: .
     depends_on:
-      airflow-postgres:
+      mysql:
         condition: service_healthy
+      mysql-bootstrap:
+        condition: service_completed_successfully
     environment:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: mysql+pymysql://airflow:airflow@mysql:3306/airflow
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
 
       AIRFLOW__API__SECRET_KEY: airflow_dev_api_secret_key_change_me
@@ -156,5 +171,4 @@ services:
 
 volumes:
   mysql_data:
-  airflow_pgdata:
   airflow_logs:

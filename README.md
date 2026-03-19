@@ -6,11 +6,25 @@ This project runs an Airflow pipeline daily with 3 tasks:
 - **Transform**: clean / normalize the scraped records
 - **Load**: save the cleaned rows into **MySQL** (viewable via **MySQL Workbench**)
 
+This stack uses **MySQL only**:
+
+- Airflow metadata DB: MySQL database `airflow`
+- ETL output DB: MySQL database `amazon_books`
+
 ## Start (Docker)
 
 From this folder:
 
 ```bash
+docker compose up --build --remove-orphans
+```
+
+If you previously ran the Postgres-based version, `--remove-orphans` will clean up the old Postgres container.
+
+If you want a completely fresh MySQL state (this deletes the MySQL volume), run:
+
+```bash
+docker compose down -v
 docker compose up --build
 ```
 
@@ -32,5 +46,5 @@ Airflow 3 note: the default SimpleAuthManager uses `username:ROLE` in config; pa
 ## Notes
 
 - Amazon may rate-limit or return CAPTCHA pages. The DAG handles this by returning an empty dataset if blocked.
-- Data table created by the DAG: `amazon_books`.
+- Data table created by the DAG (inside DB `amazon_books`): `amazon_books`.
 # AmazonBooks_Scrapping_Airflow
